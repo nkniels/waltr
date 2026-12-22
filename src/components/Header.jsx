@@ -9,7 +9,7 @@ import {
   Package,
   ShoppingBag,
 } from 'lucide-react';
-import WaltrMascot from './WaltrMascot';
+import { WalterWordmark } from './WalterMark';
 import { TRANSLATIONS } from '../i18n';
 
 export default function Header({
@@ -51,17 +51,20 @@ export default function Header({
               className="group flex items-center gap-2.5 hover:opacity-85 transition-opacity cursor-pointer text-left min-w-0"
               title={isEn ? 'Shop & Account' : 'Boutique & Compte'}
             >
-              <div className="w-8 h-8 rounded-full bg-neutral-50 border border-neutral-200 flex items-center justify-center overflow-hidden shrink-0">
-                <WaltrMascot variant="logo" size={26} />
+              <div className="w-9 h-9 rounded-xl bg-white border border-neutral-200/90 flex items-center justify-center overflow-hidden p-0.5 shrink-0">
+                <img
+                  src="/waltr-logo.png"
+                  alt="walter"
+                  className="w-full h-full object-contain select-none"
+                />
               </div>
               <div className="flex flex-col min-w-0">
                 <span className="text-sm font-bold tracking-tight text-neutral-950 truncate max-w-[120px] sm:max-w-[180px] leading-tight">
                   {activeShop?.name || t('storeDefaultName')}
                 </span>
-                <span className="text-[10px] text-neutral-400 font-mono flex items-center gap-1 leading-none mt-0.5">
+                <span className="text-[10px] text-neutral-400 flex items-center gap-1 leading-none mt-0.5">
                   <span>{t('organizedWith')}</span>
-                  <span className="font-semibold text-neutral-800">walter</span>
-                  <span className="text-orange-500 text-[8px]">●</span>
+                  <WalterWordmark size="xs" />
                 </span>
               </div>
             </button>

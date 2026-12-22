@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { AlertCircle, ArrowRight, Lock, Mail } from 'lucide-react';
-import WaltrMascot from './WaltrMascot';
+import { WalterWordmark } from './WalterMark';
 
 export default function AuthScreen({ onSignIn, onSignUp, lang = 'fr' }) {
   const [mode, setMode] = useState('signin'); // 'signin' | 'signup'
@@ -46,14 +46,15 @@ export default function AuthScreen({ onSignIn, onSignUp, lang = 'fr' }) {
     <div className="min-h-screen bg-[#fafafa] flex flex-col items-center justify-center px-4 py-10">
       <div className="w-full max-w-sm bg-white rounded-2xl border border-neutral-200/90 shadow-xs p-6 sm:p-7 space-y-6">
         <div className="flex flex-col items-center text-center space-y-2.5">
-          <div className="w-12 h-12 rounded-full bg-neutral-50 border border-neutral-200 flex items-center justify-center overflow-hidden">
-            <WaltrMascot variant="logo" size={38} />
+          <div className="w-14 h-14 rounded-2xl bg-white border border-neutral-200/90 shadow-2xs flex items-center justify-center overflow-hidden p-1">
+            <img
+              src="/waltr-logo.png"
+              alt="walter"
+              className="w-full h-full object-contain select-none"
+            />
           </div>
-          <div>
-            <h1 className="text-xl font-bold tracking-tight text-neutral-950 flex items-center justify-center gap-1">
-              <span>walter</span>
-              <span className="text-orange-500 text-xs">●</span>
-            </h1>
+          <div className="flex flex-col items-center">
+            <WalterWordmark as="h1" size="lg" />
             <p className="text-xs text-neutral-500 mt-1">
               {isEn
                 ? 'Manage your WhatsApp catalog and orders'

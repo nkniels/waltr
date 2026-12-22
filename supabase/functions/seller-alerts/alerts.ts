@@ -14,12 +14,66 @@ export async function sendWhatsAppUtilityOrText(
   templateName: string,
   templateParams: string[],
   fallbackText: string,
-  config: { token?: string; phoneNumberId?: string; simulate?: boolean }
+  config: {
+    token?: string;
+    phoneNumberId?: string;
+    simulate?: boolean;
+    provider?: string;
+    waWebApiUrl?: string;
+    waWebApiKey?: string;
+    waWebInstance?: string;
+  }
 ) {
   const cleanTo = to.replace(/\D/g, '');
   if (!cleanTo) return { skipped: true, reason: 'invalid_phone' };
 
-  if (config.simulate || !config.token || !config.phoneNumberId) {
+  if (config.simulate) {
+    return {
+      simulated: true,
+      to: cleanTo,
+      template: templateName,
+      params: templateParams,
+      preview: fallbackText,
+    };
+  }
+
+  // Option 2: Evolution API or WAHA
+  const provider = (config.provider || '').toLowerCase();
+  if ((provider === 'evolution' || provider === 'waha') && config.waWebApiUrl) {
+    const base = config.waWebApiUrl.replace(/\/+$/, '');
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+
+    if (provider === 'waha') {
+      if (config.waWebApiKey) headers['X-Api-Key'] = config.waWebApiKey;
+      const res = await fetch(`${base}/api/sendText`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          session: config.waWebInstance || 'default',
+          chatId: `${cleanTo}@c.us`,
+          text: fallbackText,
+        }),
+      });
+      return { sent: res.ok, mode: 'waha', status: res.status, to: cleanTo };
+    }
+
+    if (config.waWebApiKey) headers['apikey'] = config.waWebApiKey;
+    const res = await fetch(
+      `${base}/message/sendText/${config.waWebInstance || 'walter'}`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          number: cleanTo,
+          text: fallbackText,
+          delay: 700,
+        }),
+      }
+    );
+    return { sent: res.ok, mode: 'evolution', status: res.status, to: cleanTo };
+  }
+
+  if (!config.token || !config.phoneNumberId) {
     return {
       simulated: true,
       to: cleanTo,

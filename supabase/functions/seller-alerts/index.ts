@@ -31,6 +31,10 @@ Deno.serve(async (req: Request) => {
   const waConfig = {
     token: Deno.env.get('WHATSAPP_TOKEN'),
     phoneNumberId: Deno.env.get('WHATSAPP_PHONE_NUMBER_ID'),
+    provider: Deno.env.get('WA_PROVIDER'),
+    waWebApiUrl: Deno.env.get('WA_WEB_API_URL'),
+    waWebApiKey: Deno.env.get('WA_WEB_API_KEY'),
+    waWebInstance: Deno.env.get('WA_WEB_INSTANCE'),
     simulate: isSimulate,
   };
 

@@ -15,81 +15,13 @@ export default function WaltrMascot({
 }) {
   if (variant === 'logo') {
     return (
-      <svg
+      <img
+        src="/waltr-logo.png"
+        alt="walter"
         width={size}
         height={size}
-        viewBox="0 0 100 100"
-        fill="none"
-        xmlns="http://www.w3.org/2000/svg"
-        className={`select-none ${className}`}
-      >
-        {/* Shoulders */}
-        <path
-          d="M26 95 C28 82, 40 76, 50 76 C60 76, 72 82, 74 95"
-          stroke="#171717"
-          strokeWidth="3.5"
-          strokeLinecap="round"
-        />
-
-        {/* Head Contour */}
-        <ellipse
-          cx="50"
-          cy="48"
-          rx="25"
-          ry="28"
-          fill="#ffffff"
-          stroke="#171717"
-          strokeWidth="3.5"
-        />
-
-        {/* Iconic Wavy Black Hair */}
-        <path
-          d="M24 38 
-             C18 32, 20 18, 30 16 
-             C36 14, 43 21, 46 22 
-             C49 14, 62 12, 70 18 
-             C76 22, 78 30, 71 35 
-             C65 40, 58 31, 52 30 
-             C46 29, 39 39, 32 40 
-             C27 41, 25 40, 24 38 Z"
-          fill="#171717"
-        />
-
-        {/* Left ear hair curl */}
-        <path
-          d="M26 36 C22 34, 20 40, 23 44 C25 46, 27 42, 26 36 Z"
-          fill="#171717"
-        />
-
-        {/* Orange Circular Glasses */}
-        {/* Left lens */}
-        <circle
-          cx="41"
-          cy="48"
-          r="9.5"
-          fill="none"
-          stroke="#f97316"
-          strokeWidth="3"
-        />
-        {/* Right lens */}
-        <circle
-          cx="59"
-          cy="48"
-          r="9.5"
-          fill="none"
-          stroke="#f97316"
-          strokeWidth="3"
-        />
-        {/* Bridge */}
-        <line
-          x1="50.2"
-          y1="48"
-          x2="49.8"
-          y2="48"
-          stroke="#f97316"
-          strokeWidth="3"
-        />
-      </svg>
+        className={`object-contain select-none ${className}`}
+      />
     );
   }
 
