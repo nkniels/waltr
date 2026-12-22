@@ -1,500 +1,324 @@
-/**
- * waltr — Service API REST & Gestion Multi-Boutique WhatsApp Commerce
- * 
- * Fonctionnalités :
- * 1. Gestion des comptes marchands provisionnés & base de données dédiée
- * 2. Flux de première connexion avec création obligatoire de mot de passe personnel
- * 3. Gestion des articles avec photos ("Snap First" upload / capture photo)
- * 4. Détection des liens d'invitation (URL Params: ?store=...&email=...)
- * 5. Synchronisation locale fluide ou API REST backend
- */
+import { supabase } from './lib/supabase';
 
-const DEFAULT_API_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000';
+const SHOP_CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const STORAGE_BUCKET = 'product-images';
+const ACTIVE_SHOP_STORAGE_KEY = 'walter_active_shop_id';
 
-// Données initiales : État propre (clean state) sans faux articles par défaut
-const SAMPLE_MOCK_ARTICLES = [
-  {
-    id: 1,
-    nom: "Robe Wax Moderne Africaine",
-    prix: 18500,
-    stock: 8,
-    category: "Femme",
-    color: "Multi",
-    image: "https://images.unsplash.com/photo-1572804013309-59a88b7e92f1?auto=format&fit=crop&w=600&q=80"
-  },
-  {
-    id: 2,
-    nom: "Chemise Lin Homme Col Mao",
-    prix: 12000,
-    stock: 4,
-    category: "Homme",
-    color: "Blanc",
-    image: "https://images.unsplash.com/photo-1596755094514-f87e34085b2c?auto=format&fit=crop&w=600&q=80"
+export function generateShopCode(length = 6) {
+  let code = '';
+  for (let i = 0; i < length; i++) {
+    code += SHOP_CODE_CHARS[Math.floor(Math.random() * SHOP_CODE_CHARS.length)];
   }
-];
+  return code;
+}
 
-// Nettoyage automatique des anciennes données de démo pour garantir un état propre
-function purgeLegacyMockArticles() {
-  if (typeof window === 'undefined') return;
+export function getWhatsAppShopLink(shopCode, fallbackPhone = '') {
+  const rawNumber = import.meta.env.VITE_WA_NUMBER || fallbackPhone || '';
+  const digits = rawNumber.replace(/\D/g, '');
+  if (!digits || !shopCode) return null;
+  return `https://wa.me/${digits}?text=${encodeURIComponent(shopCode)}`;
+}
+
+async function dataUrlToBlob(dataUrl) {
+  const res = await fetch(dataUrl);
+  return res.blob();
+}
+
+async function uploadProductImage(shopId, imageDataUrl) {
+  if (!imageDataUrl) return null;
+  if (!imageDataUrl.startsWith('data:image/')) {
+    return imageDataUrl;
+  }
+
   try {
-    const isCleaned = localStorage.getItem('waltr_clean_init_v3');
-    if (!isCleaned) {
-      // Purge les anciens articles factices mis en cache lors des versions précédentes
-      localStorage.removeItem('waltr_shop_articles');
-      localStorage.setItem('waltr_clean_init_v3', 'true');
+    const blob = await dataUrlToBlob(imageDataUrl);
+    const fileName = `${shopId}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.jpg`;
+
+    const { error: uploadError } = await supabase.storage
+      .from(STORAGE_BUCKET)
+      .upload(fileName, blob, {
+        contentType: 'image/jpeg',
+        upsert: false,
+      });
+
+    if (uploadError) {
+      // Fallback to compressed data URL if storage bucket isn't provisioned yet
+      return imageDataUrl;
     }
-  } catch (e) {
-    // ignore
+
+    const { data } = supabase.storage.from(STORAGE_BUCKET).getPublicUrl(fileName);
+    return data?.publicUrl || imageDataUrl;
+  } catch {
+    return imageDataUrl;
   }
 }
 
-purgeLegacyMockArticles();
+export const walterApi = {
+  // ---------------- AUTH ----------------
+  async getSession() {
+    const { data, error } = await supabase.auth.getSession();
+    if (error) throw error;
+    return data.session;
+  },
 
-function getLocalArticles(databaseId = 'live') {
-  if (typeof window === 'undefined') return [];
-  const key = `waltr_db_articles_${databaseId}`;
-  const saved = localStorage.getItem(key);
-  if (saved !== null) {
-    try {
-      return JSON.parse(saved);
-    } catch (e) {
-      console.error('Erreur lecture articles base:', e);
-    }
-  }
-  // Par défaut : état propre (0 articles) pour toute nouvelle base ou boutique
-  return [];
-}
-
-function saveLocalArticles(databaseId, articles) {
-  if (typeof window === 'undefined') return;
-  const key = `waltr_db_articles_${databaseId || 'live'}`;
-  localStorage.setItem(key, JSON.stringify(articles));
-}
-
-export class ApiService {
-  constructor() {
-    this.baseUrl = localStorage.getItem('waltr_api_url') || DEFAULT_API_URL;
-    this.token = localStorage.getItem('waltr_token') || '';
-    this.currentUser = localStorage.getItem('waltr_user') || '';
-    this.isMockMode = localStorage.getItem('waltr_mock_mode') !== 'false';
-    this.sessionActive = localStorage.getItem('waltr_session_active') === 'true';
-
-    // Store profile & Database state
-    this.storeProfile = this.loadStoreProfile();
-
-    // First login password creation flag
-    this.mustChangePassword = localStorage.getItem('waltr_must_change_password') === 'true';
-
-    // Parse URL invite links immediately if present
-    this.checkInviteUrlParams();
-  }
-
-  getCurrentDatabaseId() {
-    return this.storeProfile?.databaseId || 'live';
-  }
-
-  loadStoreProfile() {
-    const saved = localStorage.getItem('waltr_store_profile');
-    if (saved) {
-      try {
-        return JSON.parse(saved);
-      } catch (e) {
-        console.error('Erreur store profile:', e);
-      }
-    }
-    // Boutique par défaut propre (clean state)
-    const defaultStore = {
-      storeName: "Ma Boutique",
-      ownerEmail: "gerant@walter.app",
-      phone: "+225 00 00 00 00",
-      databaseId: "walter_db_live",
-      databaseStatus: "Connectée",
-      temporaryPassword: "walter-temp-pass",
-      passwordHash: "",
-      mustChangePassword: false,
-      provisionedAt: "2026-10-16",
-    };
-    localStorage.setItem('waltr_store_profile', JSON.stringify(defaultStore));
-    return defaultStore;
-  }
-
-  saveStoreProfile(profile) {
-    this.storeProfile = { ...this.storeProfile, ...profile };
-    localStorage.setItem('waltr_store_profile', JSON.stringify(this.storeProfile));
-  }
-
-  getStoreProfile() {
-    return this.storeProfile;
-  }
-
-  /**
-   * Détecte les liens d'invitation marchand provisionnés, ex :
-   * https://waltr.web.app/?store=Boutique+Mariama&email=mariama@shop.com&db=db_mariama_01
-   */
-  checkInviteUrlParams() {
-    if (typeof window === 'undefined') return;
-    const urlParams = new URLSearchParams(window.location.search);
-    const storeParam = urlParams.get('store');
-    const emailParam = urlParams.get('email');
-    const dbParam = urlParams.get('db') || urlParams.get('database');
-
-    if (storeParam || emailParam || dbParam) {
-      const dbId = dbParam ? decodeURIComponent(dbParam) : `walter_db_${Date.now().toString().slice(-5)}`;
-      const updatedProfile = {
-        storeName: storeParam ? decodeURIComponent(storeParam) : this.storeProfile.storeName,
-        ownerEmail: emailParam ? decodeURIComponent(emailParam) : this.storeProfile.ownerEmail,
-        databaseId: dbId,
-        databaseStatus: "Connectée",
-        mustChangePassword: true,
-      };
-      this.saveStoreProfile(updatedProfile);
-      this.mustChangePassword = true;
-      localStorage.setItem('waltr_must_change_password', 'true');
-
-      // S'assure que la nouvelle base attribuée démarre dans un état propre (vide)
-      const dbKey = `waltr_db_articles_${dbId}`;
-      if (!localStorage.getItem(dbKey)) {
-        localStorage.setItem(dbKey, JSON.stringify([]));
-      }
-    }
-  }
-
-  isAuthenticated() {
-    return Boolean(this.sessionActive);
-  }
-
-  isMustChangePassword() {
-    return this.mustChangePassword;
-  }
-
-  /**
-   * Sets new personal password for first login, unlocking full access
-   */
-  async createNewPassword(newPassword) {
-    if (!newPassword || newPassword.length < 4) {
-      throw new Error("Le mot de passe doit contenir au moins 4 caractères.");
-    }
-
-    // Save personal password
-    this.saveStoreProfile({
-      passwordHash: newPassword,
-      mustChangePassword: false,
+  onAuthStateChange(callback) {
+    return supabase.auth.onAuthStateChange((_event, session) => {
+      callback(session);
     });
+  },
 
-    this.mustChangePassword = false;
-    localStorage.setItem('waltr_must_change_password', 'false');
-    this.sessionActive = true;
-    localStorage.setItem('waltr_session_active', 'true');
-
-    return { success: true };
-  }
-
-  /**
-   * Login with email/identifier & password
-   */
-  async login(identifier, password) {
-    const cleanId = (identifier || '').trim().toLowerCase();
-    const cleanPass = (password || '').trim();
-
-    if (!cleanId || !cleanPass) {
-      throw new Error("Veuillez renseigner votre email et mot de passe.");
+  async signIn(email, password) {
+    const cleanEmail = (email || '').trim().toLowerCase();
+    const cleanPassword = (password || '').trim();
+    if (!cleanEmail || !cleanPassword) {
+      throw new Error('Veuillez renseigner votre email et mot de passe.');
     }
+    const { data, error } = await supabase.auth.signInWithPassword({
+      email: cleanEmail,
+      password: cleanPassword,
+    });
+    if (error) throw error;
+    return data;
+  },
 
-    const store = this.getStoreProfile();
-    const expectedEmail = (store.ownerEmail || '').toLowerCase();
-    const isTempPass = cleanPass === store.temporaryPassword || cleanPass === 'waltr2026' || cleanPass === 'waltr-temp-pass';
-    const isPermanentPass = store.passwordHash && cleanPass === store.passwordHash;
-
-    // Check if matching account
-    if (cleanId === expectedEmail || cleanId === 'demo' || cleanId.includes('@')) {
-      if (isTempPass || isPermanentPass || cleanPass === 'demo') {
-        this.currentUser = cleanId;
-        localStorage.setItem('waltr_user', cleanId);
-        this.sessionActive = true;
-        localStorage.setItem('waltr_session_active', 'true');
-
-        // If logging in with temporary password, trigger first-login password creation
-        if (isTempPass || (!store.passwordHash && cleanPass !== 'demo')) {
-          this.mustChangePassword = true;
-          localStorage.setItem('waltr_must_change_password', 'true');
-        } else {
-          this.mustChangePassword = false;
-          localStorage.setItem('waltr_must_change_password', 'false');
-        }
-
-        return {
-          success: true,
-          mustChangePassword: this.mustChangePassword,
-          store: this.storeProfile,
-        };
-      }
+  async signUp(email, password) {
+    const cleanEmail = (email || '').trim().toLowerCase();
+    const cleanPassword = (password || '').trim();
+    if (!cleanEmail || cleanPassword.length < 6) {
+      throw new Error('Email valide et mot de passe (min. 6 caractères) requis.');
     }
+    const { data, error } = await supabase.auth.signUp({
+      email: cleanEmail,
+      password: cleanPassword,
+    });
+    if (error) throw error;
+    return data;
+  },
 
-    // Fallback: Attempt API server authentication if custom backend is configured
-    if (!this.isMockMode && this.baseUrl) {
-      try {
-        const res = await fetch(`${this.baseUrl}/api-token-auth/`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ username: cleanId, password: cleanPass }),
-        });
-        if (res.ok) {
-          const data = await res.json();
-          this.setCredentials(data.token, this.baseUrl, false);
-          this.sessionActive = true;
-          this.mustChangePassword = false;
-          return { success: true, mustChangePassword: false };
-        }
-      } catch (e) {
-        // Continue to error
-      }
-    }
+  async signOut() {
+    localStorage.removeItem(ACTIVE_SHOP_STORAGE_KEY);
+    const { error } = await supabase.auth.signOut();
+    if (error) throw error;
+  },
 
-    throw new Error("Identifiants incorrects. Utilisez l'email de votre boutique ou le mot de passe temporaire fourni par l'équipe waltr.");
-  }
+  // ---------------- SHOPS ----------------
+  getSavedActiveShopId() {
+    return localStorage.getItem(ACTIVE_SHOP_STORAGE_KEY);
+  },
 
-  /**
-   * Quick login demo mode
-   */
-  loginDemo() {
-    this.currentUser = this.storeProfile.ownerEmail;
-    this.sessionActive = true;
-    this.mustChangePassword = false;
-    localStorage.setItem('waltr_user', this.currentUser);
-    localStorage.setItem('waltr_session_active', 'true');
-    localStorage.setItem('waltr_must_change_password', 'false');
-    return { success: true };
-  }
-
-  logout() {
-    this.sessionActive = false;
-    localStorage.setItem('waltr_session_active', 'false');
-    localStorage.removeItem('waltr_token');
-  }
-
-  setCredentials(token, baseUrl = null, useMock = false) {
-    this.token = token ? token.trim() : '';
-    if (baseUrl) {
-      this.baseUrl = baseUrl.trim().replace(/\/+$/, '');
-      localStorage.setItem('waltr_api_url', this.baseUrl);
-    }
-    this.isMockMode = Boolean(useMock || !this.token);
-
-    if (this.token) {
-      localStorage.setItem('waltr_token', this.token);
+  setSavedActiveShopId(shopId) {
+    if (shopId) {
+      localStorage.setItem(ACTIVE_SHOP_STORAGE_KEY, shopId);
     } else {
-      localStorage.removeItem('waltr_token');
+      localStorage.removeItem(ACTIVE_SHOP_STORAGE_KEY);
     }
-    localStorage.setItem('waltr_mock_mode', String(this.isMockMode));
-  }
+  },
 
-  getBaseUrl() {
-    return this.baseUrl;
-  }
+  async getShops() {
+    const { data, error } = await supabase
+      .from('shops')
+      .select('*')
+      .order('created_at', { ascending: true });
+    if (error) throw error;
+    return data || [];
+  },
 
-  getToken() {
-    return this.token;
-  }
+  async createShop({ name, currency = 'FCFA', whatsapp_alert_phone = '' }) {
+    const {
+      data: { user },
+      error: userError,
+    } = await supabase.auth.getUser();
+    if (userError || !user) throw new Error('Session expirée. Reconnectez-vous.');
 
-  getCurrentUser() {
-    return this.currentUser || this.storeProfile.ownerEmail;
-  }
+    const cleanName = (name || '').trim();
+    if (!cleanName) throw new Error('Le nom de la boutique est obligatoire.');
 
-  isInMockMode() {
-    return this.isMockMode;
-  }
+    // Retry a few times in case of a rare 6-char code collision
+    let lastError = null;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const code = generateShopCode(6);
+      const { data, error } = await supabase
+        .from('shops')
+        .insert({
+          owner_id: user.id,
+          name: cleanName,
+          code,
+          currency: currency || 'FCFA',
+          whatsapp_alert_phone: (whatsapp_alert_phone || '').trim() || null,
+        })
+        .select()
+        .single();
 
-  getHeaders() {
-    const headers = {
-      'Content-Type': 'application/json',
-      'Accept': 'application/json',
-    };
-    if (this.token) {
-      headers['Authorization'] = `Token ${this.token}`;
-    }
-    return headers;
-  }
-
-  /**
-   * GET /api/articles/ (Isolé par base de données pour chaque boutique)
-   */
-  async getArticles(searchQuery = '') {
-    if (this.isMockMode) {
-      await new Promise(r => setTimeout(r, 100));
-      const dbId = this.getCurrentDatabaseId();
-      let items = getLocalArticles(dbId);
-      if (searchQuery) {
-        const q = searchQuery.toLowerCase().trim();
-        items = items.filter(a => a.nom.toLowerCase().includes(q));
+      if (!error) {
+        this.setSavedActiveShopId(data.id);
+        return data;
       }
-      return items;
+      lastError = error;
+      if (error.code !== '23505') break;
     }
 
-    const endpoint = searchQuery 
-      ? `${this.baseUrl}/api/articles/?search=${encodeURIComponent(searchQuery)}`
-      : `${this.baseUrl}/api/articles/`;
+    throw lastError || new Error('Impossible de créer la boutique.');
+  },
 
-    try {
-      const response = await fetch(endpoint, {
-        method: 'GET',
-        headers: this.getHeaders(),
-      });
+  async updateShop(shopId, updates) {
+    const { data, error } = await supabase
+      .from('shops')
+      .update({
+        name: updates.name?.trim(),
+        currency: updates.currency,
+        whatsapp_alert_phone: updates.whatsapp_alert_phone?.trim() || null,
+      })
+      .eq('id', shopId)
+      .select()
+      .single();
+    if (error) throw error;
+    return data;
+  },
 
-      if (!response.ok) {
-        throw new Error(`Erreur serveur (${response.status})`);
-      }
+  // ---------------- CATEGORIES ----------------
+  async getCategories(shopId) {
+    const { data, error } = await supabase
+      .from('categories')
+      .select('*')
+      .eq('shop_id', shopId)
+      .order('sort_order', { ascending: true })
+      .order('name', { ascending: true });
+    if (error) throw error;
+    return data || [];
+  },
 
-      const data = await response.json();
-      if (Array.isArray(data)) return data;
-      if (data && Array.isArray(data.results)) return data.results;
-      return [];
-    } catch (err) {
-      console.warn("Échec requête articles:", err.message);
-      throw err;
-    }
-  }
+  async createCategory(shopId, name, sortOrder = 0) {
+    const cleanName = (name || '').trim();
+    if (!cleanName) throw new Error('Le nom de la catégorie est obligatoire.');
 
-  /**
-   * POST /api/articles/ (Supports snapped image)
-   */
-  async createArticle({ nom, prix, stock, image, category }) {
-    const payload = {
-      nom: nom.trim(),
-      prix: parseInt(prix, 10),
-      stock: parseInt(stock, 10),
-      image: image || null,
-      category: category || "Général",
-    };
+    const { data, error } = await supabase
+      .from('categories')
+      .insert({ shop_id: shopId, name: cleanName, sort_order: sortOrder })
+      .select()
+      .single();
+    if (error) throw error;
+    return data;
+  },
 
-    if (this.isMockMode) {
-      await new Promise(r => setTimeout(r, 150));
-      const dbId = this.getCurrentDatabaseId();
-      const items = getLocalArticles(dbId);
-      const newArticle = {
-        id: Date.now(),
-        ...payload,
-      };
-      const updated = [newArticle, ...items];
-      saveLocalArticles(dbId, updated);
-      return newArticle;
-    }
+  async updateCategory(categoryId, name) {
+    const cleanName = (name || '').trim();
+    if (!cleanName) throw new Error('Le nom de la catégorie est obligatoire.');
 
-    try {
-      const response = await fetch(`${this.baseUrl}/api/articles/`, {
-        method: 'POST',
-        headers: this.getHeaders(),
-        body: JSON.stringify(payload),
-      });
+    const { data, error } = await supabase
+      .from('categories')
+      .update({ name: cleanName })
+      .eq('id', categoryId)
+      .select()
+      .single();
+    if (error) throw error;
+    return data;
+  },
 
-      if (!response.ok) {
-        const errorText = await response.text();
-        throw new Error(`Erreur lors de l'ajout (${response.status}): ${errorText}`);
-      }
+  async deleteCategory(categoryId) {
+    const { error } = await supabase.from('categories').delete().eq('id', categoryId);
+    if (error) throw error;
+  },
 
-      return await response.json();
-    } catch (err) {
-      console.error("Erreur création article:", err);
-      throw err;
-    }
-  }
+  // ---------------- PRODUCTS ----------------
+  async getProducts(shopId, searchQuery = '') {
+    let query = supabase
+      .from('products')
+      .select('*, categories(id, name)')
+      .eq('shop_id', shopId)
+      .order('name', { ascending: true });
 
-  /**
-   * PUT /api/articles/{id}/ (Supports updating image)
-   */
-  async updateArticle(id, { nom, prix, stock, image, category }) {
-    const payload = {
-      nom: nom.trim(),
-      prix: parseInt(prix, 10),
-      stock: parseInt(stock, 10),
-      image: image !== undefined ? image : null,
-      category: category || "Général",
-    };
-
-    if (this.isMockMode) {
-      await new Promise(r => setTimeout(r, 150));
-      const dbId = this.getCurrentDatabaseId();
-      const items = getLocalArticles(dbId);
-      const index = items.findIndex(a => a.id === id);
-      if (index === -1) {
-        throw new Error("Article introuvable dans le catalogue.");
-      }
-      const updatedArticle = { ...items[index], ...payload };
-      items[index] = updatedArticle;
-      saveLocalArticles(dbId, items);
-      return updatedArticle;
+    const cleanSearch = (searchQuery || '').trim();
+    if (cleanSearch) {
+      query = query.ilike('name', `%${cleanSearch}%`);
     }
 
-    try {
-      const response = await fetch(`${this.baseUrl}/api/articles/${id}/`, {
-        method: 'PUT',
-        headers: this.getHeaders(),
-        body: JSON.stringify(payload),
-      });
+    const { data, error } = await query;
+    if (error) throw error;
+    return data || [];
+  },
 
-      if (!response.ok) {
-        const errorText = await response.text();
-        throw new Error(`Erreur lors de la mise à jour (${response.status}): ${errorText}`);
-      }
+  async createProduct(shopId, payload) {
+    const imageUrl = await uploadProductImage(shopId, payload.image_url);
+    const { data, error } = await supabase
+      .from('products')
+      .insert({
+        shop_id: shopId,
+        category_id: payload.category_id || null,
+        name: payload.name.trim(),
+        description: payload.description?.trim() || null,
+        price: Number(payload.price),
+        stock: Number(payload.stock),
+        image_url: imageUrl,
+        is_active: payload.is_active ?? true,
+      })
+      .select('*, categories(id, name)')
+      .single();
+    if (error) throw error;
+    return data;
+  },
 
-      return await response.json();
-    } catch (err) {
-      console.error("Erreur mise à jour article:", err);
-      throw err;
+  async updateProduct(shopId, productId, payload) {
+    const imageUrl = await uploadProductImage(shopId, payload.image_url);
+    const { data, error } = await supabase
+      .from('products')
+      .update({
+        category_id: payload.category_id || null,
+        name: payload.name.trim(),
+        description: payload.description?.trim() || null,
+        price: Number(payload.price),
+        stock: Number(payload.stock),
+        image_url: imageUrl,
+        is_active: payload.is_active ?? true,
+      })
+      .eq('id', productId)
+      .select('*, categories(id, name)')
+      .single();
+    if (error) throw error;
+    return data;
+  },
+
+  async deleteProduct(productId) {
+    const { error } = await supabase.from('products').delete().eq('id', productId);
+    if (error) throw error;
+  },
+
+  // ---------------- ORDERS ----------------
+  async getOrders(shopId, statusFilter = 'all') {
+    let query = supabase
+      .from('orders')
+      .select(
+        `
+        *,
+        customers ( id, name, wa_id ),
+        order_items ( id, product_id, name_snapshot, unit_price, qty )
+      `
+      )
+      .eq('shop_id', shopId)
+      .order('created_at', { ascending: false });
+
+    if (statusFilter && statusFilter !== 'all') {
+      query = query.eq('status', statusFilter);
     }
-  }
 
-  /**
-   * DELETE /api/articles/{id}/
-   */
-  async deleteArticle(id) {
-    if (this.isMockMode) {
-      await new Promise(r => setTimeout(r, 100));
-      const dbId = this.getCurrentDatabaseId();
-      const items = getLocalArticles(dbId);
-      const filtered = items.filter(a => a.id !== id);
-      saveLocalArticles(dbId, filtered);
-      return { success: true, id };
-    }
+    const { data, error } = await query;
+    if (error) throw error;
+    return data || [];
+  },
 
-    try {
-      const response = await fetch(`${this.baseUrl}/api/articles/${id}/`, {
-        method: 'DELETE',
-        headers: this.getHeaders(),
-      });
-
-      if (!response.ok) {
-        throw new Error(`Erreur lors de la suppression (${response.status}).`);
-      }
-
-      return { success: true, id };
-    } catch (err) {
-      console.error("Erreur suppression article:", err);
-      throw err;
-    }
-  }
-
-  /**
-   * Remet la base de données dans un état propre (clean state = 0 articles)
-   */
-  clearDatabase() {
-    const dbId = this.getCurrentDatabaseId();
-    saveLocalArticles(dbId, []);
-    return [];
-  }
-
-  /**
-   * Charge des exemples de test optionnels si demandé par l'utilisateur
-   */
-  loadSampleArticles() {
-    const dbId = this.getCurrentDatabaseId();
-    const samples = SAMPLE_MOCK_ARTICLES.map(a => ({ ...a, id: Date.now() + Math.random() }));
-    saveLocalArticles(dbId, samples);
-    return samples;
-  }
-
-  resetMockData() {
-    return this.clearDatabase();
-  }
-}
-
-export const api = new ApiService();
+  async updateOrderStatus(orderId, status) {
+    const { data, error } = await supabase
+      .from('orders')
+      .update({ status })
+      .eq('id', orderId)
+      .select(
+        `
+        *,
+        customers ( id, name, wa_id ),
+        order_items ( id, product_id, name_snapshot, unit_price, qty )
+      `
+      )
+      .single();
+    if (error) throw error;
+    return data;
+  },
+};

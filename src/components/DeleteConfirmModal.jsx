@@ -1,6 +1,6 @@
 import React from 'react';
 import { Trash2, X } from 'lucide-react';
-import { formatFCFA } from '../utils/formatters';
+import { formatPrice } from '../utils/formatters';
 import { TRANSLATIONS } from '../i18n';
 
 export default function DeleteConfirmModal({
@@ -9,6 +9,7 @@ export default function DeleteConfirmModal({
   onConfirm,
   article = null,
   isDeleting = false,
+  currency = 'FCFA',
   lang = 'fr'
 }) {
   const t = (key) => TRANSLATIONS[lang]?.[key] || TRANSLATIONS['fr']?.[key] || key;
@@ -43,10 +44,10 @@ export default function DeleteConfirmModal({
         {/* Minimal Item Preview */}
         <div className="mt-3.5 p-3 rounded-lg bg-neutral-50 border border-neutral-200/60 flex items-center justify-between text-xs">
           <span className="font-medium text-neutral-800 truncate mr-2">
-            {article.nom}
+            {article.name}
           </span>
           <span className="font-mono font-medium text-neutral-900 shrink-0">
-            {formatFCFA(article.prix)}
+            {formatPrice(article.price, currency)}
           </span>
         </div>
 

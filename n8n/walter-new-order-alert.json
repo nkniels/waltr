@@ -1,0 +1,64 @@
+{
+  "name": "Walter — New Order Seller Alert",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "walter-new-order",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "webhook-trigger-1",
+      "name": "Supabase Orders Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://udjxttittsfqpdwzlmeo.supabase.co/functions/v1/seller-alerts",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-walter-automation-key",
+              "value": "={{$env.WALTER_AUTOMATION_SECRET}}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ action: 'new_order', order_id: $json.body?.record?.id || $json.record?.id || $json.order_id }) }}",
+        "options": {}
+      },
+      "id": "http-seller-alert-1",
+      "name": "Send Seller Alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [520, 300]
+    }
+  ],
+  "connections": {
+    "Supabase Orders Webhook": {
+      "main": [
+        [
+          {
+            "node": "Send Seller Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
+

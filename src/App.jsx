@@ -1,392 +1,675 @@
-import React, { useState, useEffect, useCallback } from 'react';
-import { 
-  Plus, 
-  Camera, 
-  AlertCircle, 
-  RefreshCw, 
-  Sparkles 
-} from 'lucide-react';
-import { api } from './api';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import { Camera, AlertCircle, RefreshCw, Search, X, FolderOpen } from 'lucide-react';
+import { walterApi } from './api';
 import Header from './components/Header';
 import ArticleCard from './components/ArticleCard';
 import ArticleFormModal from './components/ArticleFormModal';
 import DeleteConfirmModal from './components/DeleteConfirmModal';
 import AuthScreen from './components/AuthScreen';
-import FirstLoginModal from './components/FirstLoginModal';
+import ShopModal from './components/ShopModal';
+import CategoriesModal from './components/CategoriesModal';
+import OrdersView from './components/OrdersView';
 import EmptyState from './components/EmptyState';
 import Toast from './components/Toast';
 import OnboardingModal from './components/OnboardingModal';
 import { TRANSLATIONS, getInitialLanguage, saveLanguage } from './i18n';
 
 export default function App() {
-  const [articles, setArticles] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [errorMessage, setErrorMessage] = useState(null);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [filterStatus, setFilterStatus] = useState('all'); // 'all' | 'in_stock' | 'out_of_stock'
-
-  // Internationalisation (FR / EN)
   const [lang, setLang] = useState(() => getInitialLanguage());
+  const isEn = lang === 'en';
 
   const handleLanguageChange = (newLang) => {
     setLang(newLang);
     saveLanguage(newLang);
   };
 
-  const t = (key, params = {}) => {
-    let str = TRANSLATIONS[lang]?.[key] || TRANSLATIONS['fr']?.[key] || key;
-    Object.entries(params).forEach(([k, v]) => {
-      str = str.replace(`{${k}}`, v);
-    });
-    return str;
-  };
+  const t = useCallback(
+    (key, params = {}) => {
+      let str = TRANSLATIONS[lang]?.[key] || TRANSLATIONS['fr']?.[key] || key;
+      Object.entries(params).forEach(([k, v]) => {
+        str = str.replace(`{${k}}`, v);
+      });
+      return str;
+    },
+    [lang]
+  );
 
-  // Store Profile & Multi-tenant Database
-  const [storeProfile, setStoreProfile] = useState(() => api.getStoreProfile());
-  const [isMustChangePassword, setIsMustChangePassword] = useState(() => api.isMustChangePassword());
-  const [isLoggedIn, setIsLoggedIn] = useState(() => api.isAuthenticated());
+  // Auth & Shop State
+  const [authLoading, setAuthLoading] = useState(true);
+  const [session, setSession] = useState(null);
+  const [shops, setShops] = useState([]);
+  const [activeShopId, setActiveShopId] = useState(() => walterApi.getSavedActiveShopId());
+  const [shopsLoaded, setShopsLoaded] = useState(false);
 
-  // Modals state
+  // Navigation & Filters
+  const [activeTab, setActiveTab] = useState('catalog'); // 'catalog' | 'orders'
+  const [searchQuery, setSearchQuery] = useState('');
+  const [filterStatus, setFilterStatus] = useState('all'); // 'all' | 'in_stock' | 'out_of_stock'
+  const [selectedCategoryId, setSelectedCategoryId] = useState('all');
+  const [orderStatusFilter, setOrderStatusFilter] = useState('all');
+
+  // Data State
+  const [articles, setArticles] = useState([]);
+  const [categories, setCategories] = useState([]);
+  const [orders, setOrders] = useState([]);
+  const [loading, setLoading] = useState(false);
+  const [ordersLoading, setOrdersLoading] = useState(false);
+  const [errorMessage, setErrorMessage] = useState(null);
+
+  // Modals State
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingArticle, setEditingArticle] = useState(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
-
   const [deletingArticle, setDeletingArticle] = useState(null);
   const [isDeleting, setIsDeleting] = useState(false);
-
-  const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
-
-  // Onboarding state : ouvert sur demande via le bouton "Guide" pour un état initial épuré
+  const [isShopModalOpen, setIsShopModalOpen] = useState(false);
+  const [isCategoriesModalOpen, setIsCategoriesModalOpen] = useState(false);
   const [isOnboardingOpen, setIsOnboardingOpen] = useState(false);
-
-  // Toast state
+  const [updatingOrderId, setUpdatingOrderId] = useState(null);
   const [toast, setToast] = useState(null);
 
   const showToast = (message, type = 'success') => {
     setToast({ message, type });
   };
 
-  // Fetch articles from connected database
-  const fetchArticles = useCallback(async (query = searchQuery) => {
-    setLoading(true);
-    setErrorMessage(null);
+  const activeShop = useMemo(
+    () => shops.find((s) => s.id === activeShopId) || shops[0] || null,
+    [shops, activeShopId]
+  );
 
+  // Bootstrap Supabase Auth session
+  useEffect(() => {
+    let mounted = true;
+    walterApi
+      .getSession()
+      .then((sess) => {
+        if (!mounted) return;
+        setSession(sess);
+        setAuthLoading(false);
+      })
+      .catch(() => {
+        if (mounted) setAuthLoading(false);
+      });
+
+    const { data: sub } = walterApi.onAuthStateChange((newSession) => {
+      setSession(newSession);
+      if (!newSession) {
+        setShops([]);
+        setArticles([]);
+        setCategories([]);
+        setOrders([]);
+        setShopsLoaded(false);
+      }
+    });
+
+    return () => {
+      mounted = false;
+      sub?.subscription?.unsubscribe();
+    };
+  }, []);
+
+  // Load seller's shops after login
+  const loadShops = useCallback(async () => {
+    if (!session) return;
     try {
-      const data = await api.getArticles(query);
-      setArticles(data || []);
+      const list = await walterApi.getShops();
+      setShops(list);
+      const savedId = walterApi.getSavedActiveShopId();
+      const validSaved = list.find((s) => s.id === savedId);
+      const nextId = validSaved?.id || list[0]?.id || null;
+      setActiveShopId(nextId);
+      if (nextId) walterApi.setSavedActiveShopId(nextId);
+      setShopsLoaded(true);
     } catch (err) {
-      console.error('Fetch error:', err);
-      setErrorMessage(
-        err.message || (lang === 'en' ? "Failed to connect to the store database." : "Erreur de connexion avec la base de données de la boutique.")
+      console.error('Load shops error:', err);
+      setShopsLoaded(true);
+    }
+  }, [session]);
+
+  useEffect(() => {
+    if (session) {
+      loadShops();
+    }
+  }, [session, loadShops]);
+
+  // Fetch products & categories for active shop
+  const fetchCatalog = useCallback(
+    async (query = searchQuery) => {
+      if (!activeShop?.id) return;
+      setLoading(true);
+      setErrorMessage(null);
+      try {
+        const [productsData, categoriesData] = await Promise.all([
+          walterApi.getProducts(activeShop.id, query),
+          walterApi.getCategories(activeShop.id),
+        ]);
+        setArticles(productsData);
+        setCategories(categoriesData);
+      } catch (err) {
+        console.error('Fetch catalog error:', err);
+        setErrorMessage(
+          err.message ||
+            (isEn ? 'Failed to load catalog.' : 'Erreur lors du chargement du catalogue.')
+        );
+      } finally {
+        setLoading(false);
+      }
+    },
+    [activeShop?.id, searchQuery, isEn]
+  );
+
+  const fetchOrders = useCallback(async () => {
+    if (!activeShop?.id) return;
+    setOrdersLoading(true);
+    try {
+      const data = await walterApi.getOrders(activeShop.id, orderStatusFilter);
+      setOrders(data);
+    } catch (err) {
+      console.error('Fetch orders error:', err);
+      showToast(
+        err.message || (isEn ? 'Failed to load orders.' : 'Erreur chargement commandes.'),
+        'error'
       );
     } finally {
-      setLoading(false);
+      setOrdersLoading(false);
     }
-  }, [searchQuery, lang]);
+  }, [activeShop?.id, orderStatusFilter, isEn]);
 
-  // Initial load
   useEffect(() => {
-    fetchArticles();
-  }, [fetchArticles]);
-
-  // Debounced search
-  useEffect(() => {
+    if (!activeShop?.id) return;
     const timer = setTimeout(() => {
-      fetchArticles(searchQuery);
-    }, 200);
+      fetchCatalog(searchQuery);
+    }, 180);
     return () => clearTimeout(timer);
-  }, [searchQuery, fetchArticles]);
+  }, [activeShop?.id, searchQuery, fetchCatalog]);
 
-  // Handle Create or Update (With photo!)
-  const handleSaveArticle = async (articleData) => {
+  useEffect(() => {
+    if (activeShop?.id) {
+      fetchOrders();
+    }
+  }, [activeShop?.id, orderStatusFilter, fetchOrders]);
+
+  // Auth handlers
+  const handleSignIn = async (email, password) => {
+    await walterApi.signIn(email, password);
+    showToast(isEn ? 'Signed in!' : 'Connexion réussie !');
+  };
+
+  const handleSignUp = async (email, password) => {
+    return walterApi.signUp(email, password);
+  };
+
+  const handleSignOut = async () => {
+    await walterApi.signOut();
+    setIsShopModalOpen(false);
+    showToast(t('logoutSuccess'), 'info');
+  };
+
+  // Shop handlers
+  const handleSelectShop = (shopId) => {
+    setActiveShopId(shopId);
+    walterApi.setSavedActiveShopId(shopId);
+    setSelectedCategoryId('all');
+    setIsShopModalOpen(false);
+  };
+
+  const handleCreateShop = async (payload) => {
+    const created = await walterApi.createShop(payload);
+    setShops((prev) => [...prev, created]);
+    setActiveShopId(created.id);
+    showToast(
+      isEn ? `Shop "${created.name}" created!` : `Boutique "${created.name}" créée !`
+    );
+  };
+
+  const handleUpdateShop = async (shopId, payload) => {
+    const updated = await walterApi.updateShop(shopId, payload);
+    setShops((prev) => prev.map((s) => (s.id === shopId ? updated : s)));
+    showToast(isEn ? 'Shop updated!' : 'Boutique mise à jour !');
+  };
+
+  // Product handlers
+  const handleSaveArticle = async (productData) => {
+    if (!activeShop?.id) return;
     setIsSubmitting(true);
     try {
       if (editingArticle) {
-        const updated = await api.updateArticle(editingArticle.id, articleData);
-        setArticles(prev => prev.map(item => item.id === editingArticle.id ? updated : item));
-        showToast(t('articleUpdated', { nom: updated.nom }));
+        const updated = await walterApi.updateProduct(
+          activeShop.id,
+          editingArticle.id,
+          productData
+        );
+        setArticles((prev) =>
+          prev.map((item) => (item.id === editingArticle.id ? updated : item))
+        );
+        showToast(t('articleUpdated', { nom: updated.name }));
       } else {
-        const created = await api.createArticle(articleData);
-        setArticles(prev => [created, ...prev]);
-        showToast(t('articleAdded', { nom: created.nom }));
+        const created = await walterApi.createProduct(activeShop.id, productData);
+        setArticles((prev) => [created, ...prev]);
+        showToast(t('articleAdded', { nom: created.name }));
       }
       setIsFormOpen(false);
       setEditingArticle(null);
     } catch (err) {
-      console.error('Save failed:', err);
-      showToast(err.message || (lang === 'en' ? "Error saving item." : "Erreur lors de l'enregistrement."), 'error');
+      console.error('Save product failed:', err);
+      showToast(
+        err.message || (isEn ? 'Error saving product.' : "Erreur lors de l'enregistrement."),
+        'error'
+      );
     } finally {
       setIsSubmitting(false);
     }
   };
 
-  // Handle Delete
   const handleDeleteArticle = async (id) => {
     setIsDeleting(true);
     try {
-      await api.deleteArticle(id);
-      setArticles(prev => prev.filter(item => item.id !== id));
+      await walterApi.deleteProduct(id);
+      setArticles((prev) => prev.filter((item) => item.id !== id));
       showToast(t('articleDeleted'));
       setDeletingArticle(null);
     } catch (err) {
-      console.error('Delete failed:', err);
-      showToast(err.message || (lang === 'en' ? "Error deleting item." : "Erreur lors de la suppression."), 'error');
+      console.error('Delete product failed:', err);
+      showToast(
+        err.message || (isEn ? 'Error deleting product.' : 'Erreur lors de la suppression.'),
+        'error'
+      );
     } finally {
       setIsDeleting(false);
     }
   };
 
-  const handleOpenEdit = (article) => {
-    setEditingArticle(article);
-    setIsFormOpen(true);
+  // Category handlers
+  const handleCreateCategory = async (name) => {
+    if (!activeShop?.id) return;
+    const created = await walterApi.createCategory(
+      activeShop.id,
+      name,
+      categories.length
+    );
+    setCategories((prev) => [...prev, created]);
+    showToast(isEn ? 'Category added!' : 'Catégorie ajoutée !');
   };
 
-  const handleOpenAdd = () => {
-    setEditingArticle(null);
-    setIsFormOpen(true);
+  const handleUpdateCategory = async (categoryId, name) => {
+    const updated = await walterApi.updateCategory(categoryId, name);
+    setCategories((prev) => prev.map((c) => (c.id === categoryId ? updated : c)));
+    fetchCatalog(searchQuery);
   };
 
-  // First Login Password Creation
-  const handlePasswordCreated = async (newPassword) => {
-    await api.createNewPassword(newPassword);
-    setIsMustChangePassword(false);
-    setIsLoggedIn(true);
-    setStoreProfile(api.getStoreProfile());
-    showToast(t('passwordCreatedSuccess'));
+  const handleDeleteCategory = async (categoryId) => {
+    await walterApi.deleteCategory(categoryId);
+    setCategories((prev) => prev.filter((c) => c.id !== categoryId));
+    if (selectedCategoryId === categoryId) setSelectedCategoryId('all');
+    fetchCatalog(searchQuery);
   };
 
-  // Merchant Sign In
-  const handleLogin = async (email, password) => {
-    const res = await api.login(email, password);
-    setStoreProfile(api.getStoreProfile());
-    setIsLoggedIn(true);
-    setIsMustChangePassword(res.mustChangePassword);
-    if (res.mustChangePassword) {
-      showToast(t('firstLoginDetected'), "info");
-    } else {
-      showToast(t('connectedTo', { store: storeProfile.storeName }));
+  // Order handler
+  const handleUpdateOrderStatus = async (orderId, status) => {
+    setUpdatingOrderId(orderId);
+    try {
+      const updated = await walterApi.updateOrderStatus(orderId, status);
+      setOrders((prev) => prev.map((o) => (o.id === orderId ? updated : o)));
+      showToast(isEn ? 'Order status updated!' : 'Statut de commande mis à jour !');
+    } catch (err) {
+      showToast(err.message || 'Erreur mise à jour statut.', 'error');
+    } finally {
+      setUpdatingOrderId(null);
     }
-    fetchArticles();
   };
 
-  const handleDemoLogin = () => {
-    api.loginDemo();
-    setStoreProfile(api.getStoreProfile());
-    setIsLoggedIn(true);
-    setIsMustChangePassword(false);
-    showToast(t('demoActivated'));
-    fetchArticles();
-  };
+  // Filtered products
+  const filteredArticles = useMemo(() => {
+    return articles.filter((item) => {
+      if (filterStatus === 'in_stock' && item.stock <= 0) return false;
+      if (filterStatus === 'out_of_stock' && item.stock !== 0) return false;
+      if (selectedCategoryId !== 'all' && item.category_id !== selectedCategoryId) {
+        return false;
+      }
+      return true;
+    });
+  }, [articles, filterStatus, selectedCategoryId]);
 
-  const handleLogout = () => {
-    api.logout();
-    setIsLoggedIn(false);
-    showToast(t('logoutSuccess'), "info");
-  };
+  const newOrdersCount = useMemo(
+    () => orders.filter((o) => o.status === 'nouvelle').length,
+    [orders]
+  );
 
-  // Remise à l'état propre (0 articles)
-  const handleClearDatabase = () => {
-    api.clearDatabase();
-    setArticles([]);
-    showToast(t('databaseCleared'), "info");
-  };
+  // Loading auth screen
+  if (authLoading) {
+    return (
+      <div className="min-h-screen bg-[#fafafa] flex items-center justify-center">
+        <div className="w-6 h-6 border-2 border-neutral-300 border-t-neutral-950 rounded-full animate-spin" />
+      </div>
+    );
+  }
 
-  // Chargement d'articles exemples de test (optionnel)
-  const handleLoadSamples = () => {
-    const samples = api.loadSampleArticles();
-    setArticles(samples);
-    showToast(t('samplesLoaded'));
-  };
+  // Unauthenticated -> Sign-In / Sign-Up screen
+  if (!session) {
+    return (
+      <>
+        <AuthScreen onSignIn={handleSignIn} onSignUp={handleSignUp} lang={lang} />
+        {toast && (
+          <Toast message={toast.message} type={toast.type} onClose={() => setToast(null)} />
+        )}
+      </>
+    );
+  }
 
-  // Filter articles based on active filter
-  const displayedArticles = articles.filter(article => {
-    if (filterStatus === 'in_stock') return article.stock > 0;
-    if (filterStatus === 'out_of_stock') return article.stock === 0;
-    return true;
-  });
+  // Authenticated but no shop yet -> Create first shop
+  if (shopsLoaded && shops.length === 0) {
+    return (
+      <>
+        <ShopModal
+          isOpen={true}
+          forceCreate={true}
+          userEmail={session.user?.email}
+          onCreateShop={handleCreateShop}
+          onSignOut={handleSignOut}
+          lang={lang}
+        />
+        {toast && (
+          <Toast message={toast.message} type={toast.type} onClose={() => setToast(null)} />
+        )}
+      </>
+    );
+  }
 
   return (
-    <div className="min-h-screen bg-[#fafafa] flex flex-col font-['Inter',-apple-system,sans-serif] text-neutral-900">
-      {/* Toast Notification */}
-      <Toast toast={toast} onClose={() => setToast(null)} />
-
-      {/* Header Bar */}
+    <div className="min-h-screen bg-[#fafafa] text-neutral-900 flex flex-col font-sans pb-24 sm:pb-12">
       <Header
-        articles={articles}
-        searchQuery={searchQuery}
-        onSearchChange={setSearchQuery}
-        onOpenAddModal={handleOpenAdd}
-        onOpenAuthModal={() => setIsAuthModalOpen(true)}
+        activeTab={activeTab}
+        onTabChange={setActiveTab}
+        articlesCount={articles.length}
+        ordersCount={orders.length}
+        newOrdersCount={newOrdersCount}
+        onOpenAddModal={() => {
+          setEditingArticle(null);
+          setIsFormOpen(true);
+        }}
+        onOpenShopModal={() => setIsShopModalOpen(true)}
         onOpenOnboarding={() => setIsOnboardingOpen(true)}
-        storeProfile={storeProfile}
-        onRefresh={() => fetchArticles()}
-        loading={loading}
-        onLogout={handleLogout}
-        filterStatus={filterStatus}
-        onFilterChange={setFilterStatus}
+        activeShop={activeShop}
+        onRefresh={() => (activeTab === 'catalog' ? fetchCatalog(searchQuery) : fetchOrders())}
+        loading={activeTab === 'catalog' ? loading : ordersLoading}
         lang={lang}
         onLanguageChange={handleLanguageChange}
       />
 
-      {/* Main Content Area */}
-      <main className="flex-1 max-w-4xl w-full mx-auto px-4 sm:px-6 py-6 pb-24">
-        {/* Understated Error Alert */}
-        {errorMessage && (
-          <div className="mb-5 p-3.5 rounded-xl bg-white border border-neutral-200 text-neutral-800 shadow-2xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs">
-            <div className="flex items-center gap-2.5">
-              <span className="w-1.5 h-1.5 rounded-full bg-rose-500 shrink-0"></span>
-              <span className="text-neutral-600">{errorMessage}</span>
-            </div>
-
-            <div className="flex items-center gap-2 self-end sm:self-auto">
-              <button
-                onClick={() => fetchArticles()}
-                className="px-2.5 py-1 text-neutral-700 hover:text-neutral-950 font-medium hover:bg-neutral-100 rounded-md transition-colors cursor-pointer"
-              >
-                {t('retry')}
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Catalog Section Header */}
-        <div className="flex items-center justify-between mb-4">
-          <div className="flex items-center gap-2">
-            <h2 className="text-sm font-semibold tracking-tight text-neutral-950">
-              {searchQuery ? `${t('searchTitle')} "${searchQuery}"` : t('catalogTitle')}
-            </h2>
-            <span className="text-[11px] font-mono text-neutral-400">
-              ({displayedArticles.length})
-            </span>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <span className="text-[11px] text-neutral-400 font-mono hidden xs:inline">
-              {t('database')} : {storeProfile?.databaseId}
-            </span>
-            <button
-              onClick={() => setIsOnboardingOpen(true)}
-              className="text-[11px] text-neutral-500 hover:text-neutral-950 font-medium transition-colors cursor-pointer flex items-center gap-1"
-              title={t('guide')}
-            >
-              <span>{t('guide')}</span>
-              <span className="text-orange-500">✨</span>
-            </button>
-          </div>
-        </div>
-
-        {/* Loading Skeletons */}
-        {loading && articles.length === 0 && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
-            {[1, 2, 3, 4].map(idx => (
-              <div key={idx} className="bg-white rounded-xl p-4 border border-neutral-200/70 animate-pulse space-y-3">
-                <div className="flex gap-3">
-                  <div className="w-16 h-16 bg-neutral-100 rounded-xl"></div>
-                  <div className="flex-1 space-y-2 py-1">
-                    <div className="h-3.5 bg-neutral-100 rounded w-3/4"></div>
-                    <div className="h-4 bg-neutral-100 rounded w-1/3"></div>
-                  </div>
-                </div>
-                <div className="h-px bg-neutral-100"></div>
-                <div className="flex justify-end gap-2 pt-1">
-                  <div className="h-6 w-16 bg-neutral-100 rounded"></div>
-                  <div className="h-6 w-16 bg-neutral-100 rounded"></div>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-
-        {/* Articles Grid */}
-        {!loading && displayedArticles.length === 0 ? (
-          <EmptyState
-            isSearching={Boolean(searchQuery) || filterStatus !== 'all'}
-            searchQuery={searchQuery}
-            onClearSearch={() => {
-              setSearchQuery('');
-              setFilterStatus('all');
-            }}
-            onOpenAddModal={handleOpenAdd}
+      <main className="flex-1 max-w-5xl w-full mx-auto px-4 sm:px-6 pt-5">
+        {activeTab === 'orders' ? (
+          <OrdersView
+            orders={orders}
+            loading={ordersLoading}
+            statusFilter={orderStatusFilter}
+            onStatusFilterChange={setOrderStatusFilter}
+            onUpdateStatus={handleUpdateOrderStatus}
+            updatingOrderId={updatingOrderId}
+            currency={activeShop?.currency || 'FCFA'}
             lang={lang}
           />
         ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
-            {displayedArticles.map((article) => (
-              <ArticleCard
-                key={article.id}
-                article={article}
-                onEdit={handleOpenEdit}
-                onDelete={(item) => setDeletingArticle(item)}
+          <>
+            {/* Compact Catalog Toolbar */}
+            <div className="mb-4 space-y-2.5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                {/* Search */}
+                <div className="relative flex-1 max-w-sm">
+                  <Search className="w-3.5 h-3.5 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder={t('searchPlaceholder')}
+                    className="w-full pl-8 pr-7 py-2 text-xs bg-white border border-neutral-200/90 rounded-xl placeholder:text-neutral-400 focus:outline-hidden focus:border-neutral-950 transition-colors"
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery('')}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-neutral-600 p-0.5 cursor-pointer"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+
+                {/* Stock Filter + Manage Categories */}
+                <div className="flex items-center justify-between sm:justify-end gap-2">
+                  <div className="inline-flex items-center p-0.5 rounded-xl bg-neutral-100 border border-neutral-200/60 text-xs">
+                    {[
+                      { id: 'all', label: t('all'), count: articles.length },
+                      {
+                        id: 'in_stock',
+                        label: t('inStock'),
+                        count: articles.filter((a) => a.stock > 0).length,
+                      },
+                      {
+                        id: 'out_of_stock',
+                        label: t('outOfStock'),
+                        count: articles.filter((a) => a.stock === 0).length,
+                      },
+                    ].map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => setFilterStatus(f.id)}
+                        className={`px-2.5 py-1 rounded-lg font-medium transition-all cursor-pointer whitespace-nowrap ${
+                          filterStatus === f.id
+                            ? 'bg-white text-neutral-950 shadow-2xs font-semibold'
+                            : 'text-neutral-500 hover:text-neutral-900'
+                        }`}
+                      >
+                        {f.label}{' '}
+                        <span className="text-[10px] font-mono text-neutral-400 ml-0.5">
+                          {f.count}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setIsCategoriesModalOpen(true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium text-neutral-700 hover:text-neutral-950 bg-white border border-neutral-200/90 hover:border-neutral-300 transition-colors cursor-pointer shrink-0"
+                  >
+                    <FolderOpen className="w-3.5 h-3.5 text-orange-500" />
+                    <span>{isEn ? 'Categories' : 'Catégories'}</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Category Filter Pills */}
+              {categories.length > 0 && (
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedCategoryId('all')}
+                    className={`px-3 py-1 rounded-full text-xs font-medium border whitespace-nowrap transition-colors cursor-pointer ${
+                      selectedCategoryId === 'all'
+                        ? 'bg-neutral-900 text-white border-neutral-900'
+                        : 'bg-white text-neutral-600 border-neutral-200 hover:border-neutral-300'
+                    }`}
+                  >
+                    {isEn ? 'All categories' : 'Toutes'}
+                  </button>
+                  {categories.map((cat) => (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      onClick={() => setSelectedCategoryId(cat.id)}
+                      className={`px-3 py-1 rounded-full text-xs font-medium border whitespace-nowrap transition-colors cursor-pointer ${
+                        selectedCategoryId === cat.id
+                          ? 'bg-neutral-900 text-white border-neutral-900'
+                          : 'bg-white text-neutral-600 border-neutral-200 hover:border-neutral-300'
+                      }`}
+                    >
+                      {cat.name}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {errorMessage && (
+              <div className="mb-5 p-4 rounded-xl bg-white border border-rose-200 text-rose-700 flex items-center justify-between gap-3 shadow-2xs">
+                <div className="flex items-center gap-2.5 text-xs">
+                  <AlertCircle className="w-4 h-4 shrink-0 text-rose-500" />
+                  <span>{errorMessage}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => fetchCatalog(searchQuery)}
+                  className="px-3 py-1.5 bg-neutral-100 hover:bg-neutral-200 text-neutral-900 rounded-lg text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  <span>{t('retry')}</span>
+                </button>
+              </div>
+            )}
+
+            {loading && articles.length === 0 ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                {[1, 2, 3].map((n) => (
+                  <div
+                    key={n}
+                    className="bg-white rounded-xl border border-neutral-200/60 p-5 animate-pulse space-y-4"
+                  >
+                    <div className="h-3 w-1/4 bg-neutral-100 rounded" />
+                    <div className="flex items-center gap-3.5">
+                      <div className="w-16 h-16 rounded-xl bg-neutral-100" />
+                      <div className="space-y-2 flex-1">
+                        <div className="h-4 bg-neutral-100 rounded w-3/4" />
+                        <div className="h-4 bg-neutral-100 rounded w-1/2" />
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : filteredArticles.length === 0 ? (
+              <EmptyState
+                hasSearch={Boolean(searchQuery || filterStatus !== 'all' || selectedCategoryId !== 'all')}
+                searchQuery={searchQuery}
+                onAddClick={() => {
+                  setEditingArticle(null);
+                  setIsFormOpen(true);
+                }}
+                onClearSearch={() => {
+                  setSearchQuery('');
+                  setFilterStatus('all');
+                  setSelectedCategoryId('all');
+                }}
                 lang={lang}
               />
-            ))}
-          </div>
+            ) : (
+              <div>
+                <div className="flex items-center justify-between mb-3 text-xs text-neutral-500">
+                  <span>
+                    {searchQuery ? `${t('searchTitle')} « ${searchQuery} »` : t('catalogTitle')}
+                  </span>
+                  <span className="font-mono text-[11px] bg-neutral-100 px-2 py-0.5 rounded text-neutral-600">
+                    {filteredArticles.length}{' '}
+                    {filteredArticles.length > 1 ? 'articles' : 'article'}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                  {filteredArticles.map((article) => (
+                    <ArticleCard
+                      key={article.id}
+                      article={article}
+                      currency={activeShop?.currency || 'FCFA'}
+                      onEdit={(item) => {
+                        setEditingArticle(item);
+                        setIsFormOpen(true);
+                      }}
+                      onDelete={setDeletingArticle}
+                      lang={lang}
+                    />
+                  ))}
+                </div>
+              </div>
+            )}
+          </>
         )}
       </main>
 
-      {/* Floating Action Button for Mobile: Snap Photo */}
-      <div className="fixed bottom-5 inset-x-0 flex justify-center pointer-events-none z-20 sm:hidden">
-        <button
-          onClick={handleOpenAdd}
-          className="pointer-events-auto px-5 py-2.5 bg-neutral-950 text-white rounded-full shadow-lg text-xs font-medium flex items-center gap-2 active:scale-95 transition-all cursor-pointer border border-neutral-800"
-        >
-          <Camera className="w-4 h-4 text-orange-400" />
-          <span>{t('snapClothing')}</span>
-        </button>
-      </div>
+      {/* Mobile Floating Action Button (Catalog only) */}
+      {activeTab === 'catalog' && (
+        <div className="sm:hidden fixed bottom-5 right-5 z-20">
+          <button
+            type="button"
+            onClick={() => {
+              setEditingArticle(null);
+              setIsFormOpen(true);
+            }}
+            className="h-12 px-5 bg-neutral-950 hover:bg-neutral-800 text-white rounded-full shadow-lg flex items-center gap-2 font-medium text-sm cursor-pointer"
+          >
+            <Camera className="w-4 h-4 text-orange-400" />
+            <span>{t('snapFirstBtn')}</span>
+          </button>
+        </div>
+      )}
 
-      {/* First Login Password Creation Modal (Prompted when user arrives via invite / first sign in) */}
-      <FirstLoginModal
-        isOpen={isMustChangePassword}
-        storeProfile={storeProfile}
-        onPasswordCreated={handlePasswordCreated}
-        lang={lang}
-      />
-
-      {/* Onboarding Experience Modal */}
-      <OnboardingModal
-        isOpen={isOnboardingOpen}
-        onClose={() => setIsOnboardingOpen(false)}
-        onOpenAddModal={handleOpenAdd}
-        lang={lang}
-      />
-
-      {/* "Snap First" Add / Edit Article Form Modal */}
+      {/* Modals */}
       <ArticleFormModal
         isOpen={isFormOpen}
         onClose={() => {
-          setIsFormOpen(false);
-          setEditingArticle(null);
+          if (!isSubmitting) {
+            setIsFormOpen(false);
+            setEditingArticle(null);
+          }
         }}
         onSubmit={handleSaveArticle}
         articleToEdit={editingArticle}
+        categories={categories}
+        currency={activeShop?.currency || 'FCFA'}
         isSubmitting={isSubmitting}
         lang={lang}
       />
 
-      {/* Delete Confirmation Modal */}
       <DeleteConfirmModal
         isOpen={Boolean(deletingArticle)}
-        onClose={() => setDeletingArticle(null)}
+        onClose={() => !isDeleting && setDeletingArticle(null)}
         onConfirm={handleDeleteArticle}
         article={deletingArticle}
+        currency={activeShop?.currency || 'FCFA'}
         isDeleting={isDeleting}
         lang={lang}
       />
 
-      {/* Account, Store, & Database Management Modal */}
-      <AuthScreen
-        isOpen={isAuthModalOpen}
-        onClose={() => setIsAuthModalOpen(false)}
-        storeProfile={storeProfile}
-        onLogin={handleLogin}
-        onDemoLogin={handleDemoLogin}
-        onLogout={handleLogout}
-        isLoggedIn={isLoggedIn}
-        onClearDatabase={handleClearDatabase}
-        onLoadSamples={handleLoadSamples}
+      <ShopModal
+        isOpen={isShopModalOpen}
+        onClose={() => setIsShopModalOpen(false)}
+        shops={shops}
+        activeShop={activeShop}
+        userEmail={session.user?.email}
+        onSelectShop={handleSelectShop}
+        onCreateShop={handleCreateShop}
+        onUpdateShop={handleUpdateShop}
+        onSignOut={handleSignOut}
         lang={lang}
       />
+
+      <CategoriesModal
+        isOpen={isCategoriesModalOpen}
+        onClose={() => setIsCategoriesModalOpen(false)}
+        categories={categories}
+        onCreateCategory={handleCreateCategory}
+        onUpdateCategory={handleUpdateCategory}
+        onDeleteCategory={handleDeleteCategory}
+        lang={lang}
+      />
+
+      <OnboardingModal
+        isOpen={isOnboardingOpen}
+        onClose={() => setIsOnboardingOpen(false)}
+        lang={lang}
+      />
+
+      {toast && (
+        <Toast message={toast.message} type={toast.type} onClose={() => setToast(null)} />
+      )}
     </div>
   );
 }
